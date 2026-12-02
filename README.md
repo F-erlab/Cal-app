@@ -20,6 +20,12 @@ App web para registrar calorías y seguir un déficit calórico.
 - **Favoritos y recientes:** las comidas ya registradas se vuelven a agregar con un toque, sin repetidos; con la estrella se guardan como favoritas.
 - **Progreso:** racha de días seguidos, resumen de los últimos 7 días (promedio, días en objetivo, proteína y déficit acumulado) y gráfico de 14 días coloreado según el resultado.
 - **Peso y meta:** registro por día con gráfico, línea de tendencia y peso meta con fecha estimada de llegada. El objetivo de calorías se recalcula con el último peso.
+- **Escáner de código de barras:** con la cámara del celular se lee el código del paquete y se cargan sus calorías desde Open Food Facts. También se pueden escribir los números a mano.
+- **Sugerencias al escribir:** la tabla local y «Mis alimentos» se muestran mientras se tipea; «Buscar» consulta también internet, con los productos de la región primero.
+- **Instalable y sin conexión:** se puede agregar a la pantalla de inicio y abre sin internet (`manifest.webmanifest` y `sw.js`). Al publicar cambios, subí `VERSION` en `sw.js`.
+- **Gestos:** deslizar a los lados cambia de día; deslizar una comida a la izquierda la borra (con «Deshacer»).
+- **Cantidades con − / +**, barrita de macros en cada comida, números animados y festejos al llegar a la meta de proteína o a una racha de 7 días.
+- **Primer uso paso a paso:** los datos iniciales se cargan en 3 pantallas cortas.
 - **Copia de seguridad:** desde Perfil se descarga un archivo `.json` con todos los datos y se restaura en otro navegador o dispositivo.
 - **Tema claro y oscuro.**
 
@@ -41,5 +47,7 @@ Para publicarla gratis: en GitHub, *Settings → Pages → Deploy from a branch*
 - `styles.css` — estilos y temas
 - `app.js` — cálculos, buscador, registro e historial
 - `foods.js` — tabla local de alimentos
+- `sw.js` y `manifest.webmanifest` — instalación y uso sin conexión
+- `icons/` — íconos de la app
 
 Los valores nutricionales son estimaciones y la app no reemplaza el consejo de un profesional de la salud.

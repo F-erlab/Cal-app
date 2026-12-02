@@ -32,7 +32,6 @@
   };
   // Gramos de proteína por kg según actividad (se suma 0,2 por estar en déficit).
   var PROT_F = { sedentario: 1.2, ligero: 1.4, moderado: 1.6, alto: 1.8, muy_alto: 2.0 };
-  var OFF_URL = 'https://world.openfoodfacts.org/cgi/search.pl';
 
   /* ---------- Utilidades ---------- */
   var $ = function (id) { return document.getElementById(id); };
@@ -57,21 +56,21 @@
   function today() { return dateKey(new Date()); }
   var toastTimer, toastUndo = null;
   // Aviso breve; si recibe una función, muestra el botón «Deshacer».
-  function toast(msg, undo) {
+  function toast(msg, undo, label) {
     var t = $('toast'), a = $('toastAct');
     $('toastMsg').textContent = msg;
     toastUndo = undo || null;
-    a.hidden = !undo; a.textContent = 'Deshacer';
+    a.hidden = !undo; a.textContent = label || 'Deshacer';
     t.classList.toggle('has-act', !!undo);
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show', 'has-act'); toastUndo = null; }, undo ? 6000 : 2400);
+    toastTimer = setTimeout(function () { t.classList.remove('show', 'has-act'); toastUndo = null; }, undo ? (label ? 12000 : 6000) : 2400);
   }
   $('toastAct').addEventListener('click', function () {
     var fn = toastUndo;
     toastUndo = null;
     $('toast').classList.remove('show', 'has-act');
-    if (fn) { fn(); setTimeout(function () { toast('Listo, se deshizo'); }, 50); }
+    if (fn) { var r = fn(); if (r !== false) setTimeout(function () { toast('Listo, se deshizo'); }, 50); }
   });
 
   /* ---------- Cálculos ---------- */
@@ -253,35 +252,58 @@
 
   /* ---------- Búsqueda en internet (Open Food Facts) ---------- */
   var searchSeq = 0;
-  function searchOnline(name) {
+  // Prefijos GS1 de la región (Paraguay, Argentina, Uruguay, Brasil, Chile, Bolivia): esos productos van primero.
+  var REGION_GS1 = /^(784|779|778|773|789|790|780|777)/;
+  function fetchJSON(url, ms) {
     var ctrl = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, 20000);
-    var url = OFF_URL + '?search_terms=' + encodeURIComponent(name) +
-      '&search_simple=1&action=process&json=1&page_size=12&lc=es' +
-      '&fields=product_name,product_name_es,brands,nutriments,serving_quantity';
+    var timer = setTimeout(function () { ctrl.abort(); }, ms || 15000);
     return fetch(url, { signal: ctrl.signal }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    }).then(function (data) {
       clearTimeout(timer);
-      var seen = {};
-      return (data.products || []).map(function (p) {
-        var n = p.nutriments || {};
-        var k = n['energy-kcal_100g'];
-        if (k == null && n['energy_100g'] != null) k = n['energy_100g'] / 4.184;
-        var title = (p.product_name_es || p.product_name || '').trim();
-        if (!title || k == null || isNaN(+k)) return null;
-        var key = norm(title + '|' + (p.brands || ''));
-        if (seen[key]) return null;
-        seen[key] = 1;
-        var serving = parseFloat(p.serving_quantity);
-        return {
-          n: title, brand: (p.brands || '').split(',')[0].trim(), online: 1,
-          k: +k, p: +n.proteins_100g || 0, c: +n.carbohydrates_100g || 0, f: +n.fat_100g || 0,
-          u: serving > 0 && serving < 2000 ? serving : 0
-        };
-      }).filter(Boolean).slice(0, 8);
+      if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+      return r.json();
     }, function (err) { clearTimeout(timer); throw err; });
+  }
+  function cleanBrand(b) {
+    var first = Array.isArray(b) ? b[0] : String(b || '').split(',')[0];
+    return String(first || '').replace(/^[a-z]{2}:/, '').trim();
+  }
+  // Convierte un producto de Open Food Facts al formato de la tabla local (valores por 100 g).
+  function offFood(p) {
+    var n = p.nutriments || {};
+    var k = n['energy-kcal_100g'];
+    if (k == null && n['energy_100g'] != null) k = n['energy_100g'] / 4.184;
+    var title = String(p.product_name_es || p.product_name || '').trim();
+    if (!title || k == null || isNaN(+k)) return null;
+    var serving = parseFloat(p.serving_quantity);
+    return {
+      n: title.charAt(0).toUpperCase() + title.slice(1), brand: cleanBrand(p.brands), online: 1, code: p.code || '',
+      k: +k, p: +n.proteins_100g || 0, c: +n.carbohydrates_100g || 0, f: +n.fat_100g || 0,
+      u: serving > 0 && serving < 2000 ? serving : 0
+    };
+  }
+  function searchOnline(name) {
+    var url = 'https://search.openfoodfacts.org/search?q=' + encodeURIComponent(name) +
+      '&page_size=24&langs=es&fields=code,product_name,product_name_es,brands,nutriments,serving_quantity';
+    return fetchJSON(url).then(function (data) {
+      var seen = {};
+      var list = (data.hits || []).map(offFood).filter(function (f) {
+        if (!f) return false;
+        var key = norm(f.n + '|' + f.brand);
+        if (seen[key]) return false;
+        seen[key] = 1;
+        return true;
+      });
+      // Orden estable: primero los productos de la región.
+      list = list.filter(function (f) { return REGION_GS1.test(f.code); })
+        .concat(list.filter(function (f) { return !REGION_GS1.test(f.code); }));
+      return list.slice(0, 8);
+    });
+  }
+  function lookupBarcode(code) {
+    return fetchJSON('https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) +
+      '.json?fields=code,product_name,product_name_es,brands,nutriments,serving_quantity').then(function (d) {
+      return d && d.product ? offFood(Object.assign({ code: code }, d.product)) : null;
+    }, function (err) { if (err.status === 404) return null; throw err; });
   }
 
   /* ---------- Estado ---------- */
@@ -427,6 +449,7 @@
   form.addEventListener('input', renderPreview);
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
+    if (setupStep && setupStep < 3) { nextStep(); return; }
     var p = readForm(), err = validate(p);
     if (err) { $('setupError').textContent = err; $('setupError').hidden = false; return; }
     profile = p; save('profile', p);
@@ -453,6 +476,7 @@
     }
     renderPreview();
     renderBackup();
+    showStep(profile ? 0 : 1);
   }
 
   /* ---------- Copia de seguridad ---------- */
@@ -528,11 +552,11 @@
     pr.style.visibility = t.p > 0 ? 'visible' : 'hidden';
     $('summary').classList.toggle('is-over', over);
     if (ringMode === 'left') {
-      $('kcalNow').textContent = fmt(Math.abs(left));
+      animateNum($('kcalNow'), Math.abs(left));
       $('kcalOf').textContent = over ? 'kcal de más' : 'kcal restantes';
       $('kcalSub').textContent = fmt(t.k) + ' de ' + fmt(c.target) + ' consumidas';
     } else {
-      $('kcalNow').textContent = fmt(t.k);
+      animateNum($('kcalNow'), t.k);
       $('kcalOf').textContent = 'de ' + fmt(c.target) + ' kcal';
       $('kcalSub').textContent = over ? fmt(-left) + ' de más' : fmt(left) + ' restantes';
     }
@@ -563,6 +587,7 @@
     renderLog();
     renderQuick();
     updateMini();
+    if (isToday) checkCelebrations(c, t);
   }
   $('ringCenter').addEventListener('click', function () {
     ringMode = ringMode === 'left' ? 'eaten' : 'left';
@@ -627,22 +652,22 @@
   }
   function entryRow(e) {
     var open = editingId === e.id;
-    return '<div class="entry' + (fresh[e.id] ? ' is-new' : '') + '">' +
+    return '<div class="swipe" data-swipe="' + e.id + '"><span class="swipe-del" aria-hidden="true">' + ICON.del + 'Borrar</span>' +
+      '<div class="entry' + (fresh[e.id] ? ' is-new' : '') + '">' +
       '<button type="button" class="entry-main editable" data-edit="' + e.id + '" aria-expanded="' + open + '" title="Editar">' +
       '<b>' + esc(e.name) + '</b>' + (e.det ? '<small class="det">' + esc(e.det) + '</small>' : '') + '<small>' +
       (e.x && e.x !== 1 && !e.g ? '× ' + fmt1(e.x) + ' · ' : '') +
-      (e.g ? fmt(e.g) + ' g · ' : '') + 'P ' + fmt1(e.p) + ' · C ' + fmt1(e.c) + ' · G ' + fmt1(e.f) + '</small></button>' +
+      (e.g ? fmt(e.g) + ' g · ' : '') + 'P ' + fmt1(e.p) + ' · C ' + fmt1(e.c) + ' · G ' + fmt1(e.f) + '</small>' + macroBar(e) + '</button>' +
       '<span class="entry-k">' + fmt(e.k) + ' <small>kcal</small></span>' +
       starBtn(e) +
-      '<button class="del" type="button" data-del="' + e.id + '" aria-label="Quitar ' + esc(e.name) + '">' + ICON.del + '</button></div>' +
+      '<button class="del" type="button" data-del="' + e.id + '" aria-label="Quitar ' + esc(e.name) + '">' + ICON.del + '</button></div></div>' +
       (open ? editForm(e) : '');
   }
   function editForm(e) {
     var byG = e.g > 0;
     return '<div class="entry-edit">' +
-      '<label class="field"><span>' + (byG ? 'Cantidad' : 'Cantidad (× lo registrado)') + '</span><div class="input-unit">' +
-      '<input id="eeAmt" type="number" inputmode="decimal" min="0" step="' + (byG ? '1' : '0.25') + '" value="' + (byG ? Math.round(e.g) : 1) + '">' +
-      '<em>' + (byG ? (e.src === 'combo' ? 'g' : 'g') : '×') + '</em></div></label>' +
+      '<label class="field"><span>' + (byG ? 'Cantidad' : 'Cantidad (× lo registrado)') + '</span>' +
+      qtyInput('eeAmt', byG ? Math.round(e.g) : 1, byG ? 'g' : '×', byG ? 'g' : 'x') + '</label>' +
       '<label class="field"><span>Comida</span><select id="eeMeal">' + MEALS.map(function (m) {
         return '<option value="' + m[0] + '"' + (m[0] === e.meal ? ' selected' : '') + '>' + m[1] + '</option>';
       }).join('') + '</select></label>' +
@@ -776,7 +801,8 @@
     var parsed = parseQuery(text);
     if (!parsed.name) { parsed = { qty: null, unit: null, name: norm(text) }; }
     var seq = ++searchSeq;
-    results = { parsed: parsed, local: searchLocal(parsed.name), online: [], state: 'loading', combo: null };
+    clearTimeout(suggestTimer);
+    results = { parsed: parsed, local: suggestLocal(parsed.name), online: [], state: 'loading', combo: null };
     // Si no hay un alimento que coincida con todo el texto, se calcula sumando sus partes.
     if (bestScore(parsed.name) < 0.9) results.combo = buildCombo(text);
     sel = null;
@@ -824,13 +850,17 @@
     results.local.forEach(function (f, i) { if (f.mine) mine += resRow(f, i); else common += resRow(f, i); });
     if (mine) html += '<h3>Mis alimentos</h3>' + mine;
     if (common) html += '<h3>Alimentos comunes</h3>' + common;
-    if (results.state === 'loading') html += '<p class="hint"><span class="spinner"></span>Buscando en internet…</p>';
+    if (results.state === 'typing') {
+      html += '<p class="hint">' + (n || cb ? 'Tocá una opción o apretá <b>Buscar</b> para ver también resultados de internet.'
+        : 'Sin coincidencias en la tabla local. Apretá <b>Buscar</b> para buscar en internet.') + '</p>';
+    }
+    else if (results.state === 'loading') html += '<p class="hint"><span class="spinner"></span>Buscando en internet…</p>';
     else if (results.state === 'error') html += '<p class="hint">No se pudo consultar internet en este momento.' + (n ? '' : ' Podés cargar las calorías a mano.') + '</p>';
     else if (results.state === 'done') {
       if (results.online.length) html += '<h3>De internet · Open Food Facts</h3>' + results.online.map(function (f, i) { return resRow(f, n + i); }).join('');
       else if (!n && !cb) html += '<p class="hint">No encontramos ese alimento. Probá con otro nombre o crealo vos con sus calorías.</p>';
     }
-    if (results.state !== 'loading' && results.parsed) {
+    if ((results.state === 'done' || results.state === 'error') && results.parsed) {
       html += '<button type="button" class="link" data-create>¿No está? Crear «' + esc(results.parsed.name) + '»</button>';
     }
     $('results').innerHTML = html;
@@ -869,8 +899,8 @@
     ed.innerHTML = '<p class="editor-title">' + esc(food.n) + '</p>' +
       '<div class="editor-row">' +
       (food.po
-        ? '<label class="field"><span>Porciones</span><input id="edGrams" type="number" inputmode="decimal" min="0.25" step="0.25" value="' + sel.grams / 100 + '"></label>'
-        : '<label class="field"><span>Cantidad</span><div class="input-unit"><input id="edGrams" type="number" inputmode="decimal" min="1" step="1" value="' + sel.grams + '"><em>' + (food.liq ? 'ml' : 'g') + '</em></div></label>') +
+        ? '<label class="field"><span>Porciones</span>' + qtyInput('edGrams', sel.grams / 100, '', 'x') + '</label>'
+        : '<label class="field"><span>Cantidad</span>' + qtyInput('edGrams', sel.grams, food.liq ? 'ml' : 'g', 'g') + '</label>') +
       addBtn() + '</div>' +
       '<div class="editor-macros" id="edMacros"></div>';
     updateEditorMacros();
@@ -1328,7 +1358,371 @@
     resizeTimer = setTimeout(function () { if (profile && view === 'progress') renderProgress(); }, 150);
   });
 
+  /* ---------- Datos iniciales paso a paso ---------- */
+  var setupStep = 1; // 0 = perfil existente (todo junto)
+  var STEP_NAMES = ['Tus datos', 'Tu actividad', 'Tu objetivo'];
+  function stepError(n) {
+    var p = readForm();
+    if (n === 1) return validate(Object.assign({}, p, { actividad: 'x', deficit: 'x', pesoMeta: null, protManual: null }));
+    if (n === 2) return validate(Object.assign({}, p, { deficit: 'x', pesoMeta: null, protManual: null }));
+    return validate(p);
+  }
+  function showStep(n) {
+    setupStep = n;
+    var stepping = n > 0;
+    form.classList.toggle('stepping', stepping);
+    $('stepper').hidden = !stepping;
+    [].forEach.call(form.querySelectorAll('.step'), function (el) { el.hidden = stepping && +el.dataset.step !== n; });
+    $('btnStepBack').hidden = !stepping || n === 1;
+    $('btnStepNext').hidden = !stepping || n === 3;
+    $('btnSaveSetup').hidden = stepping && n < 3;
+    $('setupError').hidden = true;
+    if (!stepping) return;
+    [].forEach.call($('stepper').querySelectorAll('li'), function (li, i) {
+      li.className = i + 1 < n ? 'done' : i + 1 === n ? 'current' : '';
+    });
+    $('stepLabel').textContent = 'Paso ' + n + ' de 3 · ' + STEP_NAMES[n - 1];
+  }
+  function nextStep() {
+    var err = stepError(setupStep);
+    if (err) { $('setupError').textContent = err; $('setupError').hidden = false; return; }
+    showStep(setupStep + 1);
+    var first = form.querySelector('.step[data-step="' + setupStep + '"] input');
+    if (first) first.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  $('btnStepNext').addEventListener('click', nextStep);
+  $('btnStepBack').addEventListener('click', function () { showStep(Math.max(1, setupStep - 1)); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  // Al elegir la actividad se pasa solo al paso siguiente.
+  form.addEventListener('change', function (ev) {
+    if (setupStep === 2 && ev.target.name === 'actividad') setTimeout(function () { if (setupStep === 2) nextStep(); }, 280);
+  });
+
+  /* ---------- Sugerencias mientras se escribe ---------- */
+  var suggestTimer;
+  // Coincidencias por comienzo de palabra («hue» → huevos), para cuando todavía no se terminó de escribir.
+  function prefixMatches(name, limit) {
+    var qt = tokens(name);
+    if (!qt.length || qt.join('').length < 2) return [];
+    var hit = function (it) {
+      return it.phrases.some(function (ph) {
+        return qt.every(function (q) { return ph.some(function (w) { return w.indexOf(q) === 0; }); });
+      });
+    };
+    return indexOf(myFoods).filter(hit).concat(INDEX.filter(hit)).slice(0, limit).map(function (it) { return it.f; });
+  }
+  function suggestLocal(name) {
+    var out = searchLocal(name);
+    prefixMatches(name, 8).forEach(function (f) { if (out.indexOf(f) < 0) out.push(f); });
+    return out.slice(0, 8);
+  }
+  function suggest() {
+    var text = $('q').value.trim();
+    searchSeq++; // descarta una búsqueda en internet que haya quedado pendiente
+    sel = null; $('editor').hidden = true;
+    if (text.length < 2) {
+      results = { local: [], online: [], state: 'idle', parsed: null, combo: null };
+      renderResults();
+      return;
+    }
+    var parsed = parseQuery(text);
+    if (!parsed.name) parsed = { qty: null, unit: null, name: norm(text) };
+    results = { parsed: parsed, local: suggestLocal(parsed.name), online: [], state: 'typing', combo: null };
+    if (bestScore(parsed.name) < 0.9) results.combo = buildCombo(text);
+    renderResults();
+  }
+  $('q').addEventListener('input', function () {
+    clearTimeout(suggestTimer);
+    suggestTimer = setTimeout(suggest, 140);
+  });
+
+  /* ---------- Cantidad con botones − / + ---------- */
+  function qtyInput(id, value, unit, kind) {
+    return '<div class="qty" data-kind="' + kind + '">' +
+      '<button type="button" class="qty-btn" data-inc="-1" aria-label="Menos">−</button>' +
+      '<div class="input-unit"><input id="' + id + '" type="number" inputmode="decimal" min="0" step="' + (kind === 'g' ? '1' : '0.25') + '" value="' + value + '">' +
+      (unit ? '<em>' + unit + '</em>' : '') + '</div>' +
+      '<button type="button" class="qty-btn" data-inc="1" aria-label="Más">+</button></div>';
+  }
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-inc]');
+    if (!b) return;
+    var box = b.closest('.qty'), input = box.querySelector('input'), dir = +b.dataset.inc;
+    var v = parseFloat(input.value) || 0, step;
+    if (box.dataset.kind === 'g') step = dir < 0 ? (v <= 100 ? 10 : 50) : (v < 100 ? 10 : 50);
+    else step = 0.5;
+    var nv = Math.max(box.dataset.kind === 'g' ? 1 : 0.25, Math.round((v + dir * step) * 100) / 100);
+    if (box.dataset.kind === 'g' && dir < 0 && v > 10 && nv < 10) nv = 10;
+    input.value = nv;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  /* ---------- Barrita de macros de cada comida ---------- */
+  function macroBar(e) {
+    var a = e.p * 4, b = e.c * 4, c = e.f * 9, t = a + b + c;
+    if (!t) return '';
+    var pa = a / t * 100, pb = pa + b / t * 100;
+    return '<i class="mbar" aria-hidden="true" style="--a:' + pa.toFixed(1) + '%;--b:' + pb.toFixed(1) + '%"></i>';
+  }
+
+  /* ---------- Microanimaciones y festejos ---------- */
+  var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function animateNum(el, to) {
+    var from = el._v == null ? to : el._v;
+    el._v = to;
+    cancelAnimationFrame(el._raf);
+    if (reduceMotion || from === to) { el.textContent = fmt(to); return; }
+    var t0 = performance.now(), dur = 550;
+    var step = function (t) {
+      var k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = fmt(from + (to - from) * e);
+      if (k < 1) el._raf = requestAnimationFrame(step);
+    };
+    el._raf = requestAnimationFrame(step);
+  }
+  function celebrate(msg) {
+    toast(msg);
+    if (reduceMotion) return;
+    var box = document.createElement('div');
+    box.className = 'confetti';
+    box.setAttribute('aria-hidden', 'true');
+    var cols = ['var(--accent)', 'var(--p)', 'var(--c)', 'var(--f)', '#d9a21b'];
+    for (var i = 0; i < 28; i++) {
+      var sp = document.createElement('i');
+      var ang = Math.random() * Math.PI * 2, dist = 80 + Math.random() * 140;
+      sp.style.cssText = '--x:' + Math.cos(ang) * dist + 'px;--y:' + (Math.sin(ang) * dist - 60) + 'px;--r:' + (Math.random() * 720 - 360) +
+        'deg;background:' + cols[i % cols.length] + ';animation-delay:' + Math.random() * 80 + 'ms';
+      box.appendChild(sp);
+    }
+    var ring = $('summary').querySelector('.ring-box').getBoundingClientRect();
+    box.style.left = (ring.left + ring.width / 2) + 'px';
+    box.style.top = (ring.top + ring.height / 2) + 'px';
+    document.body.appendChild(box);
+    $('summary').classList.add('pop');
+    setTimeout(function () { box.remove(); $('summary').classList.remove('pop'); }, 1500);
+  }
+  // Cada festejo se muestra una sola vez (se recuerda en el navegador).
+  function checkCelebrations(c, t) {
+    var done = load('celebrated', {}), k = today(), changed = false;
+    if (c.prot && t.p >= c.prot && done['prot'] !== k) {
+      done['prot'] = k; changed = true;
+      setTimeout(function () { celebrate('¡Llegaste a tu meta de proteína de hoy!'); }, 350);
+    }
+    var s = streakCount();
+    if (entries(k).length && s >= 7 && s % 7 === 0 && done['streak'] !== k) {
+      done['streak'] = k; changed = true;
+      setTimeout(function () { celebrate('¡' + s + ' días seguidos registrando! Seguí así.'); }, 900);
+    }
+    if (changed) save('celebrated', done);
+  }
+
+  /* ---------- Gestos en el celular ---------- */
+  var NO_SWIPE = 'input, select, textarea, button.qty-btn, .meal-pick, .chips, .results, .editor, .entry-edit, .swipe, .manual, .copybar';
+  (function () {
+    var sx = 0, sy = 0, st = 0, ok = false;
+    var v = $('viewDay');
+    v.addEventListener('touchstart', function (ev) {
+      ok = ev.touches.length === 1 && !ev.target.closest(NO_SWIPE);
+      if (!ok) return;
+      sx = ev.touches[0].clientX; sy = ev.touches[0].clientY; st = Date.now();
+    }, { passive: true });
+    v.addEventListener('touchend', function (ev) {
+      if (!ok) return;
+      ok = false;
+      var dx = ev.changedTouches[0].clientX - sx, dy = ev.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 2 || Date.now() - st > 700) return;
+      if (dx < 0 && day >= today()) return;
+      day = addDays(day, dx < 0 ? 1 : -1);
+      editingId = null;
+      renderDay();
+      var s = $('summary');
+      s.classList.remove('swap-l', 'swap-r'); void s.offsetWidth;
+      s.classList.add(dx < 0 ? 'swap-l' : 'swap-r');
+    }, { passive: true });
+  })();
+  // Deslizar una comida hacia la izquierda para borrarla.
+  (function () {
+    var row = null, sx = 0, sy = 0, dx = 0, dir = '';
+    var log$ = $('log');
+    log$.addEventListener('touchstart', function (ev) {
+      var sw = ev.target.closest('.swipe');
+      if (!sw || ev.touches.length !== 1 || ev.target.closest('.star, .del')) return;
+      row = sw; sx = ev.touches[0].clientX; sy = ev.touches[0].clientY; dx = 0; dir = '';
+    }, { passive: true });
+    log$.addEventListener('touchmove', function (ev) {
+      if (!row) return;
+      var x = ev.touches[0].clientX - sx, y = ev.touches[0].clientY - sy;
+      if (!dir) { if (Math.abs(x) < 8 && Math.abs(y) < 8) return; dir = Math.abs(x) > Math.abs(y) ? 'h' : 'v'; }
+      if (dir !== 'h') { row = null; return; }
+      dx = Math.min(0, Math.max(-160, x));
+      row.classList.add('dragging');
+      row.querySelector('.entry').style.transform = 'translateX(' + dx + 'px)';
+      row.classList.toggle('armed', dx < -90);
+    }, { passive: true });
+    var end = function () {
+      if (!row) return;
+      var r = row, e = r.querySelector('.entry'), id = r.dataset.swipe;
+      row = null;
+      r.classList.remove('dragging');
+      if (dx < -90) {
+        e.style.transform = 'translateX(-110%)';
+        r.classList.add('leaving');
+        setTimeout(function () { deleteEntry(id); }, 200);
+      } else {
+        e.style.transform = '';
+        r.classList.remove('armed');
+      }
+    };
+    log$.addEventListener('touchend', end);
+    log$.addEventListener('touchcancel', end);
+  })();
+
+  /* ---------- Escáner de código de barras ---------- */
+  var ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/umd/zxing-browser.min.js';
+  var ZXING_SRI = 'sha384-ylLhng89kD62+PVK1cjm4rAYg69zDlGrbbSfAE2Eb8Xqf8RoAQCMcRoUXZh7pAPC';
+  var scan = { stream: null, raf: 0, controls: null, busy: false };
+  function loadZXing() {
+    if (window.ZXingBrowser) return Promise.resolve(window.ZXingBrowser);
+    return new Promise(function (ok, fail) {
+      var sc = document.createElement('script');
+      sc.src = ZXING_URL; sc.integrity = ZXING_SRI; sc.crossOrigin = 'anonymous';
+      sc.onload = function () { if (window.ZXingBrowser) ok(window.ZXingBrowser); else fail(new Error('zxing')); };
+      sc.onerror = function () { sc.remove(); fail(new Error('zxing')); };
+      document.head.appendChild(sc);
+    });
+  }
+  function scanStatus(text, withCreate) {
+    var el = $('scanStatus');
+    el.textContent = text;
+    if (withCreate) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'link inline'; b.textContent = 'Crear el alimento';
+      b.addEventListener('click', function () { closeScan(); openManual(''); });
+      el.appendChild(document.createTextNode(' '));
+      el.appendChild(b);
+    }
+  }
+  function stopCamera() {
+    cancelAnimationFrame(scan.raf); scan.raf = 0;
+    if (scan.controls) { try { scan.controls.stop(); } catch (e) {} scan.controls = null; }
+    if (scan.stream) { scan.stream.getTracks().forEach(function (t) { t.stop(); }); scan.stream = null; }
+    $('scanVideo').srcObject = null;
+  }
+  function closeScan() {
+    stopCamera();
+    var dlg = $('scanDlg');
+    if (dlg.open) { if (dlg.close) dlg.close(); else dlg.removeAttribute('open'); }
+  }
+  function cameraError(err) {
+    $('scanView').hidden = true;
+    scanStatus(err && err.name === 'NotAllowedError'
+      ? 'No hay permiso para usar la cámara. Podés habilitarlo en la configuración del navegador o escribir los números del código.'
+      : 'No se pudo abrir la cámara. Escribí los números que aparecen debajo de las barras.');
+  }
+  function openScan() {
+    var dlg = $('scanDlg'), video = $('scanVideo');
+    scan.busy = false;
+    $('scanCode').value = '';
+    $('scanView').hidden = false;
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $('scanView').hidden = true;
+      scanStatus('Este navegador no permite usar la cámara aquí. Escribí los números que aparecen debajo de las barras.');
+      return;
+    }
+    var constraints = { video: { facingMode: { ideal: 'environment' } }, audio: false };
+    scanStatus('Apuntá la cámara al código de barras del paquete.');
+    if ('BarcodeDetector' in window) {
+      navigator.mediaDevices.getUserMedia(constraints).then(function (stream) {
+        if (!dlg.open) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+        scan.stream = stream;
+        video.srcObject = stream;
+        video.play().catch(function () {});
+        var det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+        var last = 0;
+        var tick = function (t) {
+          if (!scan.stream) return;
+          scan.raf = requestAnimationFrame(tick);
+          if (t - last < 200 || video.readyState < 2 || scan.busy) return;
+          last = t;
+          det.detect(video).then(function (codes) { if (codes.length) onCode(codes[0].rawValue); }, function () {});
+        };
+        scan.raf = requestAnimationFrame(tick);
+      }, cameraError);
+    } else {
+      scanStatus('Preparando el lector…');
+      loadZXing().then(function (Z) {
+        if (!dlg.open) return;
+        var reader = new Z.BrowserMultiFormatReader();
+        return reader.decodeFromConstraints(constraints, video, function (result) {
+          if (result && !scan.busy) onCode(result.getText());
+        }).then(function (controls) {
+          if (!dlg.open) { controls.stop(); return; }
+          scan.controls = controls;
+          scanStatus('Apuntá la cámara al código de barras del paquete.');
+        });
+      }).catch(cameraError);
+    }
+  }
+  function onCode(code) {
+    code = String(code).replace(/\D/g, '');
+    if (scan.busy) return;
+    if (code.length < 8) { scanStatus('El código tiene que tener al menos 8 números.'); return; }
+    scan.busy = true;
+    if (navigator.vibrate) navigator.vibrate(60);
+    stopCamera();
+    $('scanView').hidden = true;
+    scanStatus('Código ' + code + ': buscando el producto…');
+    lookupBarcode(code).then(function (food) {
+      scan.busy = false;
+      if (!food) {
+        scanStatus('No encontramos el código ' + code + ' en Open Food Facts, o el producto no tiene las calorías cargadas.', true);
+        return;
+      }
+      closeScan();
+      $('q').value = food.n + (food.brand ? ' · ' + food.brand : '');
+      searchSeq++;
+      results = { parsed: { qty: null, unit: null, name: norm(food.n) }, local: [], online: [food], state: 'done', combo: null };
+      sel = null;
+      select(food);
+      $('editor').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, function () {
+      scan.busy = false;
+      scanStatus('No se pudo consultar internet. Revisá la conexión e intentá de nuevo.');
+    });
+  }
+  $('btnScan').addEventListener('click', openScan);
+  $('scanClose').addEventListener('click', closeScan);
+  $('scanDlg').addEventListener('close', stopCamera);
+  $('scanDlg').addEventListener('click', function (ev) { if (ev.target === this) closeScan(); });
+  $('scanManual').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    scan.busy = false;
+    onCode($('scanCode').value);
+  });
+
+  /* ---------- Instalable y sin conexión ---------- */
+  function registerSW() {
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+    var hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController) { hadController = true; return; }
+      toast('Hay una versión nueva de Cal', function () { location.reload(); return false; }, 'Actualizar');
+    });
+  }
+  function hideSplash() {
+    var sp = $('splash');
+    if (!sp) return;
+    requestAnimationFrame(function () {
+      sp.classList.add('out');
+      setTimeout(function () { sp.remove(); }, 450);
+    });
+  }
+
   /* ---------- Inicio ---------- */
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   if (profile && !validate(profile)) setView('day'); else { profile = null; setView('profile'); }
+  hideSplash();
+  registerSW();
 })();

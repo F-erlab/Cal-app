@@ -6,7 +6,13 @@
   <title>Cal · Registro de calorías</title>
   <meta name="description" content="Registrá tus comidas, calculá tu déficit calórico y seguí tu progreso día a día.">
   <meta name="theme-color" content="#f6f3ee">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%231f7a5a'/><path d='M43 23a14 14 0 1 0 0 18' fill='none' stroke='white' stroke-width='6' stroke-linecap='round'/></svg>">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Cal">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Manrope:wght@400..700&display=swap" rel="stylesheet">
@@ -21,6 +27,7 @@
   </script>
 </head>
 <body>
+  <div id="splash" class="splash" aria-hidden="true"><span class="splash-mark">C</span><span class="splash-name">Cal</span></div>
   <header class="top" id="top">
     <div class="top-in">
       <a class="brand" href="#" aria-label="Cal, inicio"><span class="brand-mark">C</span>Cal</a>
@@ -60,6 +67,11 @@
     </div>
 
     <form id="formSetup" class="card form" novalidate>
+      <div class="stepper" id="stepper">
+        <ol aria-hidden="true"><li></li><li></li><li></li></ol>
+        <p id="stepLabel" aria-live="polite"></p>
+      </div>
+      <div class="step" data-step="1">
       <fieldset>
         <legend>Sexo</legend>
         <div class="seg">
@@ -76,11 +88,15 @@
         <label class="field"><span>Altura</span>
           <div class="input-unit"><input name="altura" type="number" inputmode="numeric" min="120" max="230" required><em>cm</em></div></label>
       </div>
+      </div>
+      <div class="step" data-step="2">
 
       <fieldset>
         <legend>Nivel de actividad física</legend>
         <div class="options" id="optActividad"></div>
       </fieldset>
+      </div>
+      <div class="step" data-step="3">
 
       <fieldset>
         <legend>Déficit calórico</legend>
@@ -99,11 +115,14 @@
       </fieldset>
 
       <div id="setupPreview" class="preview" aria-live="polite"></div>
+      </div>
       <p id="setupError" class="error" role="alert" hidden></p>
 
       <div class="form-actions">
         <button type="button" id="btnCancelSetup" class="btn ghost" hidden>Cancelar</button>
-        <button type="submit" class="btn primary">Guardar y continuar</button>
+        <button type="button" id="btnStepBack" class="btn ghost" hidden>Atrás</button>
+        <button type="button" id="btnStepNext" class="btn primary" hidden>Siguiente</button>
+        <button type="submit" id="btnSaveSetup" class="btn primary">Guardar y continuar</button>
       </div>
     </form>
 
@@ -167,9 +186,15 @@
       <h2 id="addTitle">Registrar comida</h2>
       <div class="meal-pick" role="radiogroup" aria-label="Agregar en" id="mealPick"></div>
       <form id="formSearch" class="search">
-        <input id="q" type="text" autocomplete="off" enterkeyhint="search" placeholder="Ej.: 3 huevos revueltos, 200 g de arroz, 1 taza de leche" aria-label="Qué comiste">
+        <div class="search-box">
+          <input id="q" type="text" autocomplete="off" enterkeyhint="search" placeholder="Ej.: 3 huevos revueltos, 200 g de arroz" aria-label="Qué comiste" aria-describedby="qHelp">
+          <button id="btnScan" type="button" class="scan-btn" aria-label="Escanear el código de barras de un producto" title="Escanear código de barras">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 8v8M11 8v8M14 8v8M17 8v8"/></svg>
+          </button>
+        </div>
         <button class="btn primary" type="submit">Buscar</button>
       </form>
+      <p id="qHelp" class="sr-only">Mientras escribís aparecen sugerencias. Buscar también consulta internet.</p>
       <div id="results" class="results" aria-live="polite"></div>
       <div id="editor" class="editor" hidden></div>
       <button id="btnManual" class="link" type="button">Crear un alimento o cargar calorías a mano</button>
@@ -245,6 +270,22 @@
       </details>
     </section>
   </main>
+
+  <dialog id="scanDlg" class="sheet" aria-labelledby="scanTitle">
+    <div class="sheet-head">
+      <h2 id="scanTitle">Escanear código</h2>
+      <button type="button" class="icon-btn" id="scanClose" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="scan-view" id="scanView">
+      <video id="scanVideo" playsinline muted autoplay></video>
+      <div class="scan-frame" aria-hidden="true"><i></i></div>
+    </div>
+    <p id="scanStatus" class="scan-status" aria-live="polite"></p>
+    <form id="scanManual" class="search">
+      <input id="scanCode" type="text" inputmode="numeric" autocomplete="off" placeholder="O escribí los números del código" aria-label="Número del código de barras">
+      <button class="btn ghost" type="submit">Buscar</button>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"><span id="toastMsg"></span><button type="button" id="toastAct" hidden></button></div>
   <div id="tip" class="tip" hidden></div>
