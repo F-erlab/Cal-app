@@ -1,6 +1,6 @@
 /* Service worker de Cal: guarda la app para que abra sin conexión.
    Al publicar cambios, subí VERSION para que los teléfonos descarguen la versión nueva. */
-var VERSION = 'cal-v4';
+var VERSION = 'cal-v5';
 var SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'foods.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
