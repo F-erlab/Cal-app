@@ -73,8 +73,7 @@ button, input, select { font: inherit; color: inherit; }
   font: 600 1.4rem var(--display); letter-spacing: -.02em;
 }
 .brand-mark {
-  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
-  background: var(--accent); color: var(--accent-ink); font: italic 600 1.15rem var(--display);
+  display: block; width: 36px; height: 36px;
 }
 .top-actions { display: flex; gap: 8px; }
 .icon-btn {
@@ -519,8 +518,7 @@ legend small { font-weight: 400; color: var(--text-3); }
 }
 .splash.out { opacity: 0; pointer-events: none; }
 .splash-mark {
-  display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%;
-  background: var(--accent); color: var(--accent-ink); font: italic 600 2.8rem var(--display);
+  display: block; width: 96px; height: 96px;
   animation: splash-in .5s cubic-bezier(.2, .8, .2, 1);
 }
 .splash-name { font: 600 1.6rem var(--display); letter-spacing: -.02em; }
